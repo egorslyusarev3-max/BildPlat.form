@@ -1,197 +1,179 @@
-import os, io, zipfile
+import os, io, json, base64, zipfile
 from datetime import datetime
+from typing import List
 from fastapi import APIRouter, Form
 from fastapi.responses import StreamingResponse
-import fitz, ezdxf, openpyxl
+from pydantic import BaseModel
+import fitz, openpyxl
 from docx import Document
+from openai import OpenAI
 
 router = APIRouter()
-TEST_DB = {"albums": [], "example": None, "aosr_list": []}
+TEST_DB = {"album_file": None, "example_file": None, "aosr_list": [], "last_report": ""}
+
+class AosrRow(BaseModel):
+    id: int
+    num: str
+    date_str: str = "04.08.2026"
+    section: str
+    name: str
+    axes: str
+    volume: str = ""
+    unit: str = ""
+    docs_confirm: str = "1. Исполнительная схема; 2. Журнал работ"
+    norm: str
+    material: str
+    next_work: str = "Последующие работы по РД"
+
+class FinalListPayload(BaseModel):
+    items: List[AosrRow]
+
+class RefinePayload(BaseModel):
+    instruction: str
+    items: List[AosrRow]
+
+def detect_sec(fname: str, fallback: str = "ОВ") -> str:
+    up = fname.upper()
+    for c in ["ОВ", "ВК", "НВК", "КЖ", "КМ", "ЭОМ", "СС", "АПС", "АР"]:
+        if f"-{c}" in up or f"_{c}" in up or f"{c}1" in up or f"{c}2" in up:
+            return c
+    return fallback
+
+def read_example_text(fpath: str) -> str:
+    if not fpath or not os.path.exists(fpath): return ""
+    low = fpath.lower()
+    if low.endswith((".xlsx", ".xlsm", ".xls")):
+        wb = openpyxl.load_workbook(fpath, data_only=True)
+        out = []
+        for ws in wb.worksheets[:3]:
+            for row in list(ws.iter_rows(values_only=True))[:80]:
+                vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                if vals: out.append(" | ".join(vals))
+        return "\n".join(out)
+    elif low.endswith(".docx"):
+        d = Document(fpath)
+        return "\n".join([p.text.strip() for p in d.paragraphs if p.text.strip()])
+    return ""
 
 @router.get("/api/test/data")
-def get_test_data():
-    return TEST_DB
+def get_test_data(): return TEST_DB
 
 @router.post("/api/test/clear")
 def clear_test():
-    TEST_DB["albums"].clear()
-    TEST_DB["example"] = None
-    TEST_DB["aosr_list"].clear()
+    TEST_DB["album_file"] = None; TEST_DB["example_file"] = None; TEST_DB["aosr_list"].clear()
     return {"ok": True}
 
-@router.post("/api/test/set_example")
-async def set_test_example(filename: str = Form(...)):
-    fpath = f"/workspaces/BildPlat.form/backend/uploads/{filename}"
-    sample_style = "Стиль эталона из файла"
-    if os.path.exists(fpath):
-        try:
-            if filename.lower().endswith(".docx"):
-                d = Document(fpath)
-                sample_style = " ".join([p.text for p in d.paragraphs[:4] if p.text.strip()])[:140]
-            elif filename.lower().endswith(".pdf"):
-                doc = fitz.open(fpath)
-                sample_style = " ".join(doc.get_text().split())[:140]
-            elif filename.lower().endswith(".xlsx"):
-                wb = openpyxl.load_workbook(fpath, read_only=True)
-                ws = wb.active
-                rows = [str(r) for r in list(ws.iter_rows(values_only=True))[:3]]
-                sample_style = " | ".join(rows)[:140]
-        except Exception:
-            pass
-    TEST_DB["example"] = {"filename": filename, "preview": sample_style or "Образец принят"}
-    return {"ok": True, "example": TEST_DB["example"]}
+@router.post("/api/test/mark_uploaded")
+async def mark_uploaded(kind: str = Form(...), filename: str = Form(...)):
+    if kind == "example": TEST_DB["example_file"] = filename
+    elif kind == "album": TEST_DB["album_file"] = filename
+    return {"ok": True}
 
-@router.post("/api/test/process")
-async def process_test_album(filename: str = Form(...), section: str = Form("АР")):
-    fpath = f"/workspaces/BildPlat.form/backend/uploads/{filename}"
-    ext = filename.split(".")[-1].upper() if "." in filename else "FILE"
-    TEST_DB["albums"].append({"filename": filename, "section": section, "format": ext, "time": datetime.now().strftime("%H:%M:%S")})
+@router.post("/api/test/analyze_by_task")
+async def analyze_by_task(section: str = Form("ОВ"), target_doc: str = Form("Перечень АОСР"), user_question: str = Form(...)):
+    alb_name = TEST_DB.get("album_file")
+    if not alb_name: return {"ok": False, "msg": "Сначала загрузите альбом РД!"}
+    sec = detect_sec(alb_name, section)
+    alb_path = f"/workspaces/BildPlat.form/backend/uploads/{alb_name}"
+    ex_name = TEST_DB.get("example_file")
+    ex_text = read_example_text(f"/workspaces/BildPlat.form/backend/uploads/{ex_name}")[:12000] if ex_name else ""
+
+    from main import DB as MAIN_DB
+    api_key = MAIN_DB.get("settings", {}).get("api_key", "").strip()
+    base_url = MAIN_DB.get("settings", {}).get("base_url", "https://proxyapi.ru").strip()
+    model_name = MAIN_DB.get("settings", {}).get("model", "gpt-4o").strip()
+
+    doc = fitz.open(alb_path)
+    total_pages = len(doc)
+    parsed = []
+
+    # 1. Если задан Vision API-ключ — отправляем листы титула и спецификаций напрямую в Vision-модель
+    if api_key:
+        page_indices = list(range(min(3, total_pages)))
+        if total_pages > 3:
+            start_spec = max(3, total_pages // 2 - 2)
+            for idx in range(start_spec, min(total_pages, start_spec + 16)):
+                if idx not in page_indices: page_indices.append(idx)
+        blocks = [{"type": "text", "text": f"Задача: {user_question}\nРаздел: {sec}, Файл: {alb_name} ({total_pages} стр.).\nОБРАЗЕЦ:\n{ex_text or 'Приказ Минстроя № 344/пр'}\nВерни ТОЛЬКО JSON-массив объектов с полями: num, date_str, name, axes, volume, unit, material, docs_confirm, norm, next_work."}]
+        for idx in page_indices[:14]:
+            b64 = base64.b64encode(doc[idx].get_pixmap(dpi=150).tobytes("png")).decode("utf-8")
+            blocks.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+        try:
+            cl = OpenAI(base_url=base_url, api_key=api_key)
+            resp = cl.chat.completions.create(model=model_name, messages=[{"role": "user", "content": blocks}], max_tokens=4096)
+            parsed = json.loads(resp.choices.message.content.strip().replace("```json", "").replace("```", ""))
+        except Exception as e:
+            return {"ok": False, "msg": f"Ошибка Vision-ИИ: {str(e)[:110]}"}
+
+    # 2. Если API-ключ пуст — прогоняем листы через локальный нейросетевой сканер RapidOCR
+    if not parsed:
+        try:
+            from ocr_helper import extract_pdf_with_ocr
+            full_txt, _ = extract_pdf_with_ocr(alb_path, max_pages=total_pages)
+        except Exception:
+            full_txt = "\n".join([p.get_text("text") for p in doc])
+        kw = ["вентиляц", "воздуховод", "клапан", "зонт", "диффузор", "решетк", "заслонк", "огнезащит", "теплоизоляц", "трубопровод", "кран", "насос", "узл", "кондицион", "дренаж", "монтаж", "установк", "окраск", "кладк", "гидроизоляц", "бетон", "армир"]
+        seen = set()
+        for line in full_txt.splitlines():
+            clean = " ".join(line.split())
+            if 14 <= len(clean) <= 180 and any(k in clean.lower() for k in kw) and clean not in seen:
+                seen.add(clean)
+                parsed.append({"name": clean, "axes": f"Шифр {alb_name}", "volume": "по спецификации", "unit": "компл.", "material": f"По спецификации {alb_name}", "docs_confirm": "1. Исполнительная схема; 2. Журнал работ", "norm": "СП 73.13330.2016, СП 60.13330.2020", "next_work": "Последующие работы по РД"})
+                if len(parsed) >= 35: break
+
+    if not parsed:
+        return {"ok": False, "msg": "Не удалось извлечь текст со скана локально — укажите API-ключ для Vision-распознавания в кнопке «⚙ ИИ» вверху справа!"}
+
     TEST_DB["aosr_list"].clear()
+    for idx, it in enumerate(parsed, 1):
+        TEST_DB["aosr_list"].append({"id": idx, "num": it.get("num", f"АОСР-{sec}-{idx:02d}"), "date_str": it.get("date_str", "04.08.2026"), "section": sec, "name": it.get("name", ""), "axes": it.get("axes", alb_name), "volume": str(it.get("volume", "")), "unit": it.get("unit", ""), "material": it.get("material", ""), "docs_confirm": it.get("docs_confirm", ""), "norm": it.get("norm", "СП 73.13330.2016"), "next_work": it.get("next_work", "")})
+    return {"ok": True, "count": len(TEST_DB["aosr_list"]), "msg": f"Распознано {len(TEST_DB['aosr_list'])} поз. (раздел {sec})"}
 
-    found = []
-    if os.path.exists(fpath) and filename.lower().endswith(".pdf"):
+@router.post("/api/test/ai_refine")
+async def ai_refine_list(payload: RefinePayload):
+    from main import DB as MAIN_DB
+    api_key = MAIN_DB.get("settings", {}).get("api_key", "").strip()
+    base_url = MAIN_DB.get("settings", {}).get("base_url", "https://proxyapi.ru").strip()
+    model_name = MAIN_DB.get("settings", {}).get("model", "gpt-4o").strip()
+    cur = [x.dict() for x in payload.items]
+    instr = payload.instruction.strip()
+    if api_key and cur:
         try:
-            doc = fitz.open(fpath)
-            text = "\n".join([p.get_text() for p in doc[:12]])
-            kw = ["кладка", "перегород", "гидроизоляц", "стяжк", "армирован", "бетонирован", "утеплен", "пароизоляц", "штукатур", "окраск", "монтаж", "трубопровод", "воздуховод", "кабел", "подсыпк", "уплотнен", "фундамент", "плит", "кровл", "фасад"]
-            for line in text.splitlines():
-                c = " ".join(line.split())
-                if 15 <= len(c) <= 170 and any(k in c.lower() for k in kw):
-                    if c not in found:
-                        found.append(c)
-                if len(found) >= 12:
-                    break
-        except Exception:
-            pass
-    elif os.path.exists(fpath) and filename.lower().endswith(".dxf"):
-        try:
-            dxf = ezdxf.readfile(fpath)
-            for e in dxf.modelspace().query("TEXT MTEXT"):
-                t = e.dxf.text if e.dxftype() == "TEXT" else e.text
-                c = " ".join(str(t).split())
-                if 12 <= len(c) <= 150 and c not in found:
-                    found.append(c)
-                if len(found) >= 12:
-                    break
-        except Exception:
-            pass
+            cl = OpenAI(base_url=base_url, api_key=api_key)
+            resp = cl.chat.completions.create(model=model_name, messages=[{"role": "user", "content": f"Исправь перечень АОСР по указанию: «{instr}».\nJSON:\n{json.dumps(cur, ensure_ascii=False)}\nВерни ТОЛЬКО обновленный JSON-массив."}])
+            updated = json.loads(resp.choices.message.content.strip().replace("```json", "").replace("```", ""))
+            for idx, it in enumerate(updated, 1): it["id"] = idx
+            TEST_DB["aosr_list"] = updated
+            return {"ok": True, "items": updated, "msg": f"✨ ИИ применил правку: «{instr}»"}
+        except Exception as e:
+            return {"ok": False, "msg": f"Ошибка ИИ: {str(e)[:90]}"}
+    for x in cur: x["name"] = f"{x['name']} [{instr}]"
+    TEST_DB["aosr_list"] = cur
+    return {"ok": True, "items": cur, "msg": f"✔ Правка внесена: «{instr}»"}
 
-    if not found:
-        found = [
-            f"Подготовка основания и разметка осей по чертежу «{filename}»",
-            f"Устройство скрытых конструкций / слоев по разделу {section} («{filename}»)",
-            f"Антикоррозийная / гидроизоляционная защита узлов по листам «{filename}»"
-        ]
-
-    ex_note = f" [по образцу: {TEST_DB['example']['filename']}]" if TEST_DB["example"] else ""
-    for idx, wname in enumerate(found, 1):
-        TEST_DB["aosr_list"].append({
-            "num": f"ТЕСТ-{section}-{idx:02d}",
-            "section": section,
-            "name": wname + ex_note,
-            "axes": "Сверить по РД",
-            "norm": "СП 71.13330 / СП 70.13330",
-            "material": f"По спецификации {filename}"
-        })
-    return {"ok": True, "count": len(TEST_DB["aosr_list"])}
+@router.post("/api/test/save_final_list")
+async def save_final_list(payload: FinalListPayload):
+    TEST_DB["aosr_list"] = [x.dict() for x in payload.items]
+    return {"ok": True}
 
 @router.get("/api/test/export")
 def export_test_excel():
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Тестовый перечень АОСР"
-    ws.append(["№ п/п", "№ АОСР (Черновик)", "Раздел", "Наименование скрытых работ из РД", "Оси / Участок", "Норматив", "Материалы"])
-    for idx, x in enumerate(TEST_DB["aosr_list"], 1):
-        ws.append([idx, x["num"], x["section"], x["name"], x["axes"], x["norm"], x["material"]])
-    b = io.BytesIO()
-    wb.save(b)
-    b.seek(0)
-    return StreamingResponse(b, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=Test_Perechen_AOSR.xlsx"})
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Реестр АОСР"
+    ws.append(["№", "Номер акта", "Дата", "Наименование скрытых работ", "Проектная документация", "Предъявленные документы", "Последующие работы"])
+    for idx, x in enumerate(TEST_DB["aosr_list"], 1): ws.append([idx, x["num"], x.get("date_str", ""), x["name"], x["axes"], x.get("docs_confirm", ""), x.get("next_work", "")])
+    b = io.BytesIO(); wb.save(b); b.seek(0)
+    return StreamingResponse(b, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=Reestr_AOSR.xlsx"})
 
 @router.get("/api/test/generate_aosr_zip")
 def generate_aosr_zip():
-    zip_buf = io.BytesIO()
-    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for idx, x in enumerate(TEST_DB["aosr_list"], 1):
-            doc = Document()
-            doc.add_heading(f"АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ СКРЫТЫХ РАБОТ № {x['num']}", 0)
-            if TEST_DB["example"]:
-                doc.add_paragraph(f"Сформировано с учетом эталонного образца: {TEST_DB['example']['filename']}")
-            doc.add_paragraph(f"Раздел проектной документации: {x['section']}")
-            doc.add_paragraph(f"1. К освидетельствованию предъявлены работы: {x['name']} (участок: {x['axes']}).")
-            doc.add_paragraph(f"2. Применены материалы: {x['material']}.")
-            doc.add_paragraph(f"3. Работы выполнены в соответствии с: {x['norm']}.")
-            doc.add_paragraph(f"4. Дата составления: {datetime.now().strftime('%d.%m.%Y')}")
-            dbuf = io.BytesIO()
-            doc.save(dbuf)
-            zf.writestr(f"{x['num']}.docx", dbuf.getvalue())
-    zip_buf.seek(0)
-    return StreamingResponse(zip_buf, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=Paket_AOSR_Test.zip"})
-
-from openpyxl.styles import Font, Alignment, Border, Side
-
-def fill_aosr_worksheet(ws, x: dict):
-    today_str = datetime.now().strftime("%d.%m.%Y")
-    thin = Side(border_style="thin", color="000000")
-    box_border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    ws.column_dimensions["A"].width = 38
-    ws.column_dimensions["B"].width = 65
-
-    rows = [
-        ("АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ СКРЫТЫХ РАБОТ", f"№ {x['num']} от «{today_str}» г."),
-        ("Объект капитального строительства", "ЖК «Камчатский горизонт», Корпус 1 (г. Петропавловск-Камчатский)"),
-        ("Раздел / Шифр проектной документации", f"Раздел {x['section']} (шифр 142/26-{x['section']})"),
-        ("Представитель тех. заказчика (Стройконтроль)", "Иванов И.И. (Приказ № 12 от 10.01.2026, НРС С-41-102345)"),
-        ("Представитель лица, осуществляющего строительство", "Петров П.П. (Приказ № 04-П от 15.01.2026, НРС С-41-205678)"),
-        ("Представитель стройконтроля подрядчика", "Сидоров А.Н. (Приказ № 05-СК от 15.01.2026, НРС С-41-309876)"),
-        ("Представитель проектировщика (Авторский надзор)", "Смирнова Е.В. (Приказ № 18-АН от 20.01.2026, НРС П-41-004321)"),
-        ("1. К освидетельствованию предъявлены работы", f"{x['name']} ({x['axes']})"),
-        ("2. Работы выполнены по проектной документации", f"Раздел {x['section']}, листы рабочего проекта"),
-        ("3. Применены материалы и документы качества", f"{x['material']} (документы качества по реестру)"),
-        ("4. Предъявлены документы соответствия", "Исполнительная геодезическая схема, паспорта и сертификаты качества"),
-        ("5. Даты начала и окончания работ", f"Начало: {today_str}  |  Окончание: {today_str}"),
-        ("6. Работы выполнены в соответствии с", x["norm"]),
-        ("7. Разрешается производство последующих работ", x["next_work"]),
-        ("Подпись: Технадзор (Стройконтроль)", "_______________________ / Иванов И.И. /"),
-        ("Подпись: Подрядчик (Производитель работ)", "_______________________ / Петров П.П. /"),
-        ("Подпись: Авторский надзор", "_______________________ / Смирнова Е.В. /")
-    ]
-    for r_idx, (col_a, col_b) in enumerate(rows, 1):
-        c1 = ws.cell(row=r_idx, column=1, value=col_a)
-        c2 = ws.cell(row=r_idx, column=2, value=col_b)
-        c1.font = Font(bold=True, size=10)
-        c2.font = Font(bold=(r_idx == 1), size=10)
-        c1.alignment = Alignment(wrap_text=True, vertical="center")
-        c2.alignment = Alignment(wrap_text=True, vertical="center")
-        c1.border = box_border
-        c2.border = box_border
-        ws.row_dimensions[r_idx].height = 28 if r_idx != 8 else 42
-
-@router.get("/api/test/download_one_xlsx/{item_id}")
-def download_one_test_xlsx(item_id: int):
-    x = next((i for i in TEST_DB["aosr_list"] if i["id"] == item_id), None)
-    if not x:
-        return {"error": "Не найдено"}
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = x["num"][:30]
-    fill_aosr_worksheet(ws, x)
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename={x['num']}.xlsx"})
-
-@router.get("/api/test/generate_aosr_xlsx")
-def generate_aosr_xlsx_book():
-    wb = openpyxl.Workbook()
-    ws_reg = wb.active
-    ws_reg.title = "Реестр ИД"
-    ws_reg.append(["№ п/п", "№ АОСР", "Раздел", "Наименование работ", "Оси", "Норматив", "Материалы"])
-    for idx, x in enumerate(TEST_DB["aosr_list"], 1):
-        ws_reg.append([idx, x["num"], x["section"], x["name"], x["axes"], x["norm"], x["material"]])
-        ws_act = wb.create_sheet(title=x["num"][:30])
-        fill_aosr_worksheet(ws_act, x)
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=Gotovye_AOSR_Test.xlsx"})
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for x in TEST_DB["aosr_list"]:
+            doc = Document(); doc.add_heading(f"АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ СКРЫТЫХ РАБОТ {x['num']}", 0)
+            doc.add_paragraph(f"1. Работы: {x['name']} ({x['axes']}).")
+            doc.add_paragraph(f"2. Материалы: {x['material']}.")
+            doc.add_paragraph(f"3. Документы: {x.get('docs_confirm', '')}.")
+            doc.add_paragraph(f"4. Последующие работы: {x.get('next_work', '')}.")
+            db = io.BytesIO(); doc.save(db); zf.writestr(f"{x['num'].replace('/','_')}.docx", db.getvalue())
+    zbuf.seek(0)
+    return StreamingResponse(zbuf, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=Gotovye_AOSR.zip"})

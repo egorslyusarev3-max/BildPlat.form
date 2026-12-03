@@ -63,7 +63,7 @@ async function saveEdits() {
     deviation: document.getElementById('ed-dev') ? document.getElementById('ed-dev').value : (i.deviation || '+3 мм')
   };
   await fetch('/api/update_item/' + cid, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-  await ld(); alert('✅ Правки сохранены!');
+  await ld(); 
 }
 function tb() {
   const bypass = document.getElementById('bc').checked;
