@@ -169,6 +169,12 @@ async def update_item(item_id: int, upd: ItemUpdate):
         it.update(upd.dict())
     return {"ok": True}
 
+@app.middleware("http")
+async def no_cache_mw(request, call_next):
+    resp = await call_next(request)
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
+
 @app.get("/api/data")
 def get_data(): return DB
 
@@ -255,3 +261,6 @@ def dl_aosr(item_id: int):
 @app.get("/", response_class=HTMLResponse)
 def index():
     return open("/workspaces/BildPlat.form/backend/static/index.html", encoding="utf-8").read()
+
+from assistant import router as assistant_router, set_project_context
+app.include_router(assistant_router)

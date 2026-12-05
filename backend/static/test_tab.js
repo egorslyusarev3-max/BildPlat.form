@@ -1,140 +1,48 @@
 document.addEventListener("DOMContentLoaded", () => {
   const tabs = document.querySelector(".tabs");
   if (tabs) {
-    const btn = document.createElement("button");
-    btn.className = "lb"; btn.style.borderColor = "#10b981"; btn.innerText = "🧪 Тест (ИИ-диалог)";
-    btn.onclick = () => sw(6); tabs.appendChild(btn);
+    const b = document.createElement("button"); b.className = "lb"; b.style.borderColor = "#10b981";
+    b.innerText = "🧪 ИИ-Инженер ПТО"; b.onclick = () => sw(6); tabs.appendChild(b);
   }
   const cont = document.querySelector(".container");
-  if (cont) {
-    const pane = document.createElement("div");
-    pane.id = "l6"; pane.className = "lp hidden";
-    pane.innerHTML = `
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
-          <b>🧪 Тест: Загрузил → Посмотрел предпросмотр → Написал задачу ИИ исправить → Скачал</b>
-          <button type="button" onclick="clearTestSandbox()" class="btn btn-light" style="font-size:11.5px;padding:5px 10px">🗑 Сбросить</button>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
-          <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px">
-            <label style="display:flex;align-items:center;gap:6px;font-weight:800;font-size:12.5px;margin-bottom:8px">
-              <input type="checkbox" id="chk-ex-loaded" disabled style="width:16px;height:16px">
-              <span id="txt-ex-loaded">Пример не подгружен</span>
-            </label>
-            <input type="file" id="inp-ex-file" accept=".pdf,.docx,.xlsx,.xls" class="hidden" onchange="uploadTestFileOnly('example', this)">
-            <button type="button" onclick="document.getElementById('inp-ex-file').click()" class="btn btn-light" style="border-color:#db2777;color:#be185d;font-size:12px">📎 1. Выбрать пример (Excel / Word / PDF)</button>
-          </div>
-          <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px">
-            <label style="display:flex;align-items:center;gap:6px;font-weight:800;font-size:12.5px;margin-bottom:8px">
-              <input type="checkbox" id="chk-alb-loaded" disabled style="width:16px;height:16px">
-              <span id="txt-alb-loaded">Альбом РД не подгружен</span>
-            </label>
-            <input type="file" id="inp-alb-file" accept=".pdf,.dwg,.dxf" class="hidden" onchange="uploadTestFileOnly('album', this)">
-            <button type="button" onclick="document.getElementById('inp-alb-file').click()" class="btn btn-blue" style="font-size:12px">⬆ 2. Выбрать альбом РД (PDF / DWG / DXF)</button>
-          </div>
-        </div>
-        <div id="upload-scale-wrap" style="margin-bottom:8px"></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
-          <input id="test-question" value="Сформируй перечень АОСР по альбому согласно образцу" style="flex:1;min-width:240px;padding:8px 10px;border-radius:6px;border:1px solid #94a3b8;font-size:13px">
-          <button type="button" onclick="runTargetedAnalysis()" class="btn btn-pink" style="padding:8px 16px">🔍 3. Запустить анализ и открыть предпросмотр</button>
-        </div>
-        <div id="analyze-scale-wrap"></div>
-      </div>
-      <div id="test-preview-card" class="card hidden" style="border:2px solid #3b82f6">
-        <div style="background:#eff6ff;border:1px solid #93c5fd;padding:10px;border-radius:8px;margin-bottom:12px">
-          <div style="font-weight:800;font-size:12.5px;color:#1e3a8a;margin-bottom:6px">💬 Поставить задачу ИИ прямо на платформе (что исправить в результате):</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="ai-fix-input" placeholder="Например: Объедини воздуховоды по классам герметичности А и В, уточни листы..." style="flex:1;min-width:260px;padding:8px 10px;border-radius:6px;border:1px solid #2563eb;font-size:13px">
-            <button type="button" onclick="applyAiRefine()" class="btn btn-blue">✨ Исправить через ИИ</button>
-          </div>
-          <div id="ai-fix-status" style="font-size:12px;font-weight:700;color:#059669;margin-top:6px"></div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-          <div><b>👁 Предпросмотр результата</b> <span id="test-count" style="font-size:12px;font-weight:700;color:#db2777;margin-left:6px"></span></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" onclick="showActCardPreview(0)" class="btn btn-light" style="font-size:11.5px;padding:5px 10px">📄 Вид бланка АОСР</button>
-            <button type="button" onclick="blobDownload('/api/test/export', 'Reestr_AOSR.xlsx')" class="btn btn-green" style="font-size:11.5px;padding:5px 10px">📊 Скачать Excel</button>
-            <button type="button" onclick="blobDownload('/api/test/generate_aosr_zip', 'Gotovye_AOSR.zip')" class="btn btn-dark" style="font-size:11.5px;padding:5px 10px">⚡ Скачать АОСР (.zip)</button>
-          </div>
-        </div>
-        <div id="aosr-sheet-preview" class="hidden" style="background:#f8fafc;border:1px solid #94a3b8;padding:12px;border-radius:8px;margin-bottom:12px;font-size:12.5px"></div>
-        <table><thead><tr><th style="width:130px">№ Акта</th><th>Наименование скрытых работ</th><th style="width:170px">Листы РД / Оси</th><th style="width:180px">Материалы и схемы</th><th style="width:170px">Последующие работы</th></tr></thead>
-        <tbody id="test-aosr-body"></tbody></table>
-      </div>`;
-    cont.appendChild(pane); loadTestTab();
-  }
+  if (!cont) return;
+  const p = document.createElement("div"); p.id = "l6"; p.className = "lp hidden";
+  p.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;margin-bottom:8px"><b>🧠 ИИ-Инженер ПТО</b><button onclick="clearTestSandbox()" class="btn btn-light" style="font-size:11px">🗑 Очистить</button></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div id="card-alb" style="border:1px dashed #94a3b8;padding:8px;border-radius:6px"><div id="st-alb" style="font-size:12px">⚪ РД не загружена</div><input type="file" id="inp-alb" multiple class="hidden" onchange="upFile('album',this)"><button onclick="document.getElementById('inp-alb').click()" class="btn btn-blue" style="font-size:11px;margin-top:4px">⬆ Загрузить РД</button></div><div id="card-ex" style="border:1px dashed #94a3b8;padding:8px;border-radius:6px"><div id="st-ex" style="font-size:12px">⚪ Образец: автовыбор РФ (344/пр)</div><input type="file" id="inp-ex" multiple class="hidden" onchange="upFile('example',this)"><button onclick="document.getElementById('inp-ex').click()" class="btn btn-light" style="font-size:11px;margin-top:4px">📎 Загрузить образец</button></div></div><div id="up-bar" style="margin-top:6px"></div></div><div style="display:grid;grid-template-columns:480px 1fr;gap:12px"><div class="card" style="display:flex;flex-direction:column;height:520px;border:2px solid #2563eb"><div style="display:flex;justify-content:space-between;padding-bottom:6px;border-bottom:1px solid #cbd5e1"><b>💬 Диалог с ИИ</b><button onclick="quickTask('очистить историю')" class="btn btn-light" style="font-size:11px">🧹 Очистить чат</button></div><div id="proc-bar" style="margin:6px 0"></div><div id="chat-box" style="flex:1;overflow-y:auto;font-size:12px;display:flex;flex-direction:column;gap:6px"></div><div style="display:flex;gap:4px;flex-wrap:wrap;margin:6px 0"><button onclick="quickTask('Сформируй перечень по видам работ')" class="btn btn-light" style="font-size:10px">📋 По видам</button><button onclick="quickTask('Сформируй реестр АОСР')" class="btn btn-light" style="font-size:10px">📑 Реестр АОСР</button><button onclick="quickTask('Сгенерируй сами акты АОСР')" class="btn btn-light" style="font-size:10px">⚡ Акты АОСР</button></div><div style="display:flex;gap:6px"><input id="chat-inp" onkeydown="if(event.key==='Enter')sendTask()" placeholder="Задача или вопрос..." style="flex:1;padding:6px;border:1px solid #2563eb;border-radius:4px"><button onclick="sendTask()" class="btn btn-blue">➤</button></div></div><div class="card" style="padding:0;overflow:hidden"><div style="padding:10px;background:#f8fafc;border-bottom:1px solid #cbd5e1;display:flex;justify-content:space-between"><b>Итоговая таблица <span id="res-cnt"></span></b><div><button onclick="dlBlob('/api/test/export','Itog.xlsx')" class="btn btn-green" style="font-size:11px">📊 Скачать .xlsx</button> <button onclick="dlBlob('/api/test/generate_aosr_zip','Akty.zip')" class="btn btn-dark" style="font-size:11px">⚡ Акты .zip</button></div></div><table><thead><tr><th>№</th><th>Работы</th><th>Листы/Объем</th><th>Материалы</th></tr></thead><tbody id="res-tb"></tbody></table></div></div>`;
+  cont.appendChild(p); loadTest();
 });
-let currentTestItems = [];
-async function loadTestTab() {
-  const res = await fetch('/api/test/data'); if (!res.ok) return;
-  const td = await res.json(); currentTestItems = td.aosr_list || [];
-  document.getElementById('chk-ex-loaded').checked = !!td.example_file;
-  document.getElementById('txt-ex-loaded').innerHTML = td.example_file ? `✅ Пример подгружен: <span style="color:#059669">${td.example_file}</span>` : 'Пример (образец) не подгружен';
-  document.getElementById('chk-alb-loaded').checked = !!td.album_file;
-  document.getElementById('txt-alb-loaded').innerHTML = td.album_file ? `✅ Альбом РД подгружен: <span style="color:#059669">${td.album_file}</span>` : 'Альбом РД не подгружен';
-  if (currentTestItems.length) { document.getElementById('test-preview-card').classList.remove('hidden'); renderTestRows(); }
-  else { document.getElementById('test-preview-card').classList.add('hidden'); }
+let curItems = [];
+async function loadTest() {
+  const r = await fetch('/api/test/data'); if (!r.ok) return; const d = await r.json(); curItems = d.aosr_list || [];
+  document.getElementById('st-alb').innerHTML = (d.album_meta||[]).map(m => '✅ ' + m.name + ' (' + m.info + ')').join('<br>') || '⚪ РД не загружена';
+  document.getElementById('st-ex').innerHTML = (d.example_meta||[]).map(m => '✅ ' + m.name + ' (' + m.info + ')').join('<br>') || '⚪ Образец: автовыбор РФ (344/пр)';
+  document.getElementById('res-cnt').innerText = curItems.length ? '(' + curItems.length + ')' : '';
+  document.getElementById('res-tb').innerHTML = curItems.map(x => `<tr><td><b>${x.num||''}</b></td><td>${x.name||''}</td><td>${x.axes||''} <b>${x.volume||''} ${x.unit||''}</b></td><td>${x.material||''}</td></tr>`).join('') || '<tr><td colspan="4" style="padding:20px;text-align:center;color:#64748b">Загрузите файлы и поставьте задачу</td></tr>';
+  const cb = document.getElementById('chat-box');
+  cb.innerHTML = (d.chat||[]).map((m, i) => `<div style="padding:6px 8px;border-radius:6px;background:${m.role==='user'?'#2563eb':'#f1f5f9'};color:${m.role==='user'?'#fff':'#0f172a'};align-self:${m.role==='user'?'flex-end':'flex-start'};max-width:95%;white-space:pre-line">${m.text}</div>`).join('');
+  cb.scrollTop = cb.scrollHeight;
 }
-function renderTestRows() {
-  document.getElementById('test-count').innerText = '(Позиций: ' + currentTestItems.length + ')';
-  document.getElementById('test-aosr-body').innerHTML = currentTestItems.map((x, i) => `<tr onclick="showActCardPreview(${i})" style="cursor:pointer"><td><b>${x.num}</b></td><td><span class="ai-pink">${x.name}</span></td><td>${x.axes}</td><td>${x.material}</td><td>${x.next_work || ''}</td></tr>`).join('');
-}
-function showActCardPreview(idx) {
-  const x = currentTestItems[idx]; if (!x) return;
-  const box = document.getElementById('aosr-sheet-preview'); box.classList.remove('hidden');
-  box.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><b>📄 ПРЕДПРОСМОТР БЛАНКА: ${x.num}</b><button type="button" onclick="document.getElementById('aosr-sheet-preview').classList.add('hidden')" class="btn btn-light" style="padding:2px 8px;font-size:11px">Скрыть</button></div><div><b>1. Работы:</b> ${x.name}</div><div><b>2. Проект:</b> ${x.axes}</div><div><b>3. Материалы:</b> ${x.material}</div><div><b>7. Далее:</b> ${x.next_work || 'По РД'}</div>`;
-}
-function makeScale(id, grad) {
-  const b = document.getElementById(id);
-  b.innerHTML = `<div style="width:100%;background:#e2e8f0;border-radius:6px;overflow:hidden;height:20px;border:1px solid #94a3b8;position:relative;"><div class="sc-fill" style="height:100%;width:5%;background:${grad};transition:width 0.25s;"></div><span class="sc-txt" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#0f172a;">5%</span></div>`;
-  return [b.querySelector('.sc-fill'), b.querySelector('.sc-txt')];
-}
-async function uploadTestFileOnly(kind, inp) {
-  const f = inp.files.item(0); if (!f) return;
-  const [fl, tx] = makeScale('upload-scale-wrap', 'linear-gradient(90deg,#3b82f6,#2563eb)');
-  const cs = 512 * 1024; const tc = Math.max(1, Math.ceil(f.size / cs)); const uid = 't_' + Date.now();
-  for (let i = 0; i < tc; i++) {
-    const sl = f.slice(i * cs, Math.min(f.size, (i + 1) * cs));
-    const b64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(sl); });
-    const isLast = (i === tc - 1);
-    const resp = await fetch('/api/upload_chunk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_id: uid, filename: f.name, folder: 'test_' + kind, section: 'ОВ', doc_meta: f.name, chunk_b64: b64, is_last: isLast }) });
-    if (!resp.ok) { fl.style.background = '#ef4444'; tx.style.color = '#fff'; tx.innerText = 'Ошибка: ' + resp.status; return; }
-    const pct = isLast ? 95 : Math.min(94, Math.round(((i + 1) / tc) * 95)); fl.style.width = pct + '%'; tx.innerText = 'Загрузка «' + f.name + '»: ' + pct + '%';
+async function upFile(kind, inp) {
+  for (const f of Array.from(inp.files)) {
+    const cs = 512*1024, tc = Math.max(1, Math.ceil(f.size/cs)), uid = 'u_'+Date.now();
+    for (let i=0; i<tc; i++) {
+      const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(f.slice(i*cs, (i+1)*cs)); });
+      await fetch('/api/upload_chunk', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({upload_id:uid, filename:f.name, folder:'test_'+kind, section:'РД', doc_meta:f.name, chunk_b64:b64, is_last:i===tc-1}) });
+      document.getElementById('up-bar').innerText = 'Загрузка ' + f.name + ': ' + Math.round(((i+1)/tc)*100) + '%';
+    }
+    const fd = new FormData(); fd.append('kind', kind); fd.append('filename', f.name);
+    await fetch('/api/test/mark_uploaded', { method:'POST', body:fd });
   }
-  const fd = new FormData(); fd.append('kind', kind); fd.append('filename', f.name);
-  await fetch('/api/test/mark_uploaded', { method: 'POST', body: fd });
-  inp.value = ''; fl.style.width = '100%'; fl.style.background = '#059669'; tx.style.color = '#fff'; tx.innerText = '✔ Загрузка завершена (100%): ' + f.name;
-  loadTestTab();
+  inp.value = ''; document.getElementById('up-bar').innerText = '✔ Загружено'; loadTest();
 }
-async function runTargetedAnalysis() {
-  const q = document.getElementById('test-question').value.trim() || 'Сформируй перечень АОСР по альбому согласно образцу';
-  const [fl, tx] = makeScale('analyze-scale-wrap', 'linear-gradient(90deg,#8b5cf6,#db2777)');
-  let pct = 15; fl.style.width = pct + '%'; tx.innerText = 'Анализ чертежей (280 DPI + OCR): ' + pct + '%';
-  const tmr = setInterval(() => { if (pct < 88) { pct += 10; fl.style.width = pct + '%'; tx.innerText = 'Анализ чертежей и спецификаций: ' + pct + '%'; } }, 500);
-  const fd = new FormData(); fd.append('section', 'ОВ'); fd.append('target_doc', 'Перечень АОСР'); fd.append('user_question', q);
-  const resp = await fetch('/api/test/analyze_by_task', { method: 'POST', body: fd });
-  clearInterval(tmr);
-  const r = await resp.json();
-  if (!r.ok) { fl.style.background = '#ef4444'; tx.style.color = '#fff'; tx.innerText = r.msg; return; }
-  fl.style.width = '100%'; fl.style.background = '#059669'; tx.style.color = '#fff'; tx.innerText = '✔ Анализ завершен (100%): ' + r.msg;
-  await loadTestTab(); showActCardPreview(0);
+function quickTask(t) { document.getElementById('chat-inp').value = t; sendTask(); }
+async function sendTask() {
+  const inp = document.getElementById('chat-inp'), txt = inp.value.trim(); if (!txt) return; inp.value = '';
+  const tmr = setInterval(async () => { try { const p = await (await fetch('/api/test/progress')).json(); document.getElementById('proc-bar').innerText = (p.label||'Обработка...') + ' (' + (p.pct||10) + '%)'; } catch(e){} }, 1500);
+  const r = await (await fetch('/api/test/free_task', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({message:txt, items:curItems}) })).json();
+  clearInterval(tmr); document.getElementById('proc-bar').innerText = r.ok ? '✔ Готово (100%)' : 'Ошибка'; loadTest();
 }
-async function applyAiRefine() {
-  const instr = document.getElementById('ai-fix-input').value.trim(); if (!instr) return;
-  const st = document.getElementById('ai-fix-status'); st.style.color = '#1d4ed8'; st.innerText = '⏳ ИИ вносит правки...';
-  const r = await (await fetch('/api/test/ai_refine', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ instruction: instr, items: currentTestItems }) })).json();
-  if (r.ok) { currentTestItems = r.items; document.getElementById('ai-fix-input').value = ''; st.style.color = '#059669'; st.innerText = r.msg; renderTestRows(); showActCardPreview(0); }
-  else { st.style.color = '#dc2626'; st.innerText = r.msg; }
+async function dlBlob(u, fn) {
+  await fetch('/api/test/save_final_list', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({items:curItems}) });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await (await fetch(u)).blob()); a.download = fn; a.click();
 }
-async function blobDownload(url, fname) {
-  await fetch('/api/test/save_final_list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: currentTestItems }) });
-  const resp = await fetch(url);
-  const blob = await resp.blob();
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname;
-  document.body.appendChild(a); a.click(); a.remove();
-}
-async function clearTestSandbox() {
-  await fetch('/api/test/clear', { method: 'POST' });
-  document.getElementById('upload-scale-wrap').innerHTML = ''; document.getElementById('analyze-scale-wrap').innerHTML = '';
-  document.getElementById('aosr-sheet-preview').classList.add('hidden'); loadTestTab();
-}
+async function clearTestSandbox() { await fetch('/api/test/clear', { method:'POST' }); loadTest(); }
